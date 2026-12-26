@@ -2,21 +2,23 @@ use std::io::{self, Read, Write};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use portable_pty::Child;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
+use crate::config::Config;
 use crate::grid::Grid;
 use crate::input::{control_character, encode_key};
 use crate::parser::TerminalParser;
 use crate::pty::PtySession;
-use crate::renderer::{Renderer, BAR_HEIGHT};
+use crate::renderer::Renderer;
+use crate::settings::{SettingsAction, SettingsView};
 
 const BORDER: f64 = 6.0;
 
@@ -32,36 +34,46 @@ pub struct App {
     renderer: Option<Renderer>,
     grid: Grid,
     parser: TerminalParser,
+    config: Config,
+    cwd: Option<std::path::PathBuf>,
+    settings: Option<SettingsView>,
+    notice: Option<String>,
     session: Option<PtySession>,
     writer: Option<Sender<Vec<u8>>>,
     killer: Option<Sender<()>>,
     modifiers: ModifiersState,
     cursor: PhysicalPosition<f64>,
-    last_title_click: Option<Instant>,
     fullscreen: bool,
 }
 
 impl App {
-    pub fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
+    pub fn new(
+        proxy: EventLoopProxy<UserEvent>,
+        config: Config,
+        cwd: Option<std::path::PathBuf>,
+    ) -> Self {
         Self {
             proxy,
             window: None,
             renderer: None,
-            grid: Grid::new(80, 24),
+            grid: Grid::with_scrollback(80, 24, config.scrollback_lines),
             parser: TerminalParser::default(),
+            config,
+            cwd,
+            settings: None,
+            notice: None,
             session: None,
             writer: None,
             killer: None,
             modifiers: ModifiersState::empty(),
             cursor: PhysicalPosition::new(0.0, 0.0),
-            last_title_click: None,
             fullscreen: false,
         }
     }
 
     fn launch_terminal(&mut self) -> Result<(), String> {
-        let mut session =
-            PtySession::new().map_err(|error| format!("failed to start PTY shell: {error}"))?;
+        let mut session = PtySession::new(self.config.shell.as_deref(), self.cwd.as_deref())
+            .map_err(|error| format!("failed to start PTY shell: {error}"))?;
         let reader = session.reader.take().expect("new PTY session has a reader");
         let writer = session.writer.take().expect("new PTY session has a writer");
         let child = session.child.take().expect("new PTY session has a child");
@@ -166,6 +178,29 @@ impl App {
         }
         let ctrl = self.modifiers.control_key();
         let shift = self.modifiers.shift_key();
+        let settings_shortcut =
+            ctrl && shift && event.physical_key == PhysicalKey::Code(KeyCode::Comma);
+        if settings_shortcut {
+            if self.settings.is_some() {
+                self.settings = None;
+            } else {
+                self.settings = Some(SettingsView::new(self.config.clone()));
+            }
+            self.notice = None;
+            self.request_redraw();
+            return;
+        }
+        if self.settings.is_some() {
+            let action = self.settings.as_mut().unwrap().handle_key(event);
+            match action {
+                SettingsAction::None => {}
+                SettingsAction::Close => self.settings = None,
+                SettingsAction::Save => self.save_settings(),
+            }
+            self.request_redraw();
+            return;
+        }
+        self.notice = None;
         if ctrl && shift {
             match &event.logical_key {
                 Key::Character(text) if text.eq_ignore_ascii_case("q") => {
@@ -214,6 +249,56 @@ impl App {
         if let Some(killer) = self.killer.take() {
             let _ = killer.send(());
         }
+    }
+
+    fn save_settings(&mut self) {
+        let Some(view) = &self.settings else {
+            return;
+        };
+        let next = view.draft.clone();
+        let shell_changed = next.shell != self.config.shell;
+        if let Err(error) = next.save() {
+            if let Some(view) = &mut self.settings {
+                view.message = Some(format!("Could not save config: {error}"));
+            }
+            return;
+        }
+        self.config = next;
+        self.apply_config();
+        self.settings = None;
+        self.notice =
+            shell_changed.then(|| "Shell selection applies to the next session".to_owned());
+    }
+
+    fn apply_config(&mut self) {
+        self.grid.set_scrollback_limit(self.config.scrollback_lines);
+        let scale_factor = self
+            .window
+            .as_ref()
+            .map_or(1.0, |window| window.scale_factor());
+        if let Some(renderer) = &mut self.renderer {
+            if let Err(error) = renderer.set_font_options(
+                self.config.font_size,
+                self.config.font_family.clone(),
+                scale_factor,
+            ) {
+                eprintln!("warning: cannot apply configured font: {error}");
+            }
+            renderer.set_padding(self.config.padding);
+        }
+        if let Some(window) = &self.window {
+            window.set_maximized(self.config.start_maximized);
+            self.fullscreen = self.config.start_fullscreen;
+            window.set_fullscreen(
+                self.fullscreen
+                    .then_some(winit::window::Fullscreen::Borderless(None)),
+            );
+        }
+        let size = self
+            .window
+            .as_ref()
+            .map_or(PhysicalSize::new(0, 0), |window| window.inner_size());
+        self.resize_terminal(size);
     }
 
     fn update_cursor_icon(&self) {
@@ -288,7 +373,14 @@ impl ApplicationHandler<UserEvent> for App {
             event_loop.exit();
             return;
         }
-        let renderer = match pollster::block_on(Renderer::new(window.clone())) {
+        if self.config.start_maximized {
+            window.set_maximized(true);
+        }
+        if self.config.start_fullscreen {
+            self.fullscreen = true;
+            window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        }
+        let renderer = match pollster::block_on(Renderer::new(window.clone(), &self.config)) {
             Ok(renderer) => renderer,
             Err(error) => {
                 eprintln!("failed to initialize renderer: {error}");
@@ -312,9 +404,6 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Output(bytes) => {
                 self.parser.advance(&mut self.grid, &bytes);
                 self.grid.scroll_offset = 0;
-                if let (Some(window), Some(title)) = (&self.window, &self.grid.title) {
-                    window.set_title(&format!("PandaTerminal — {title}"));
-                }
                 self.request_redraw();
             }
             UserEvent::ChildExited(status) => {
@@ -362,18 +451,9 @@ impl ApplicationHandler<UserEvent> for App {
                 if self.begin_resize() {
                     return;
                 }
-                if self.cursor.y <= BAR_HEIGHT as f64 {
+                if self.modifiers.alt_key() {
                     if let Some(window) = &self.window {
-                        if self
-                            .last_title_click
-                            .is_some_and(|time| time.elapsed() < Duration::from_millis(400))
-                        {
-                            self.toggle_maximize();
-                            self.last_title_click = None;
-                        } else {
-                            self.last_title_click = Some(Instant::now());
-                            let _ = window.drag_window();
-                        }
+                        let _ = window.drag_window();
                     }
                 }
             }
@@ -386,7 +466,11 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::RedrawRequested => {
                 if let (Some(renderer), Some(window)) = (&mut self.renderer, &self.window) {
-                    match renderer.render(&self.grid) {
+                    match renderer.render(
+                        &self.grid,
+                        self.settings.as_ref(),
+                        self.notice.as_deref(),
+                    ) {
                         Ok(()) => {}
                         Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                             renderer.resize(window.inner_size())

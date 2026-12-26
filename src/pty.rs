@@ -1,5 +1,6 @@
 use std::env;
 use std::io;
+use std::path::{Path, PathBuf};
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
@@ -10,7 +11,20 @@ pub struct PtySession {
     pub child: Option<Box<dyn Child + Send + Sync>>,
 }
 
-fn default_shell() -> String {
+fn default_shell(config_shell: Option<&str>) -> String {
+    if let Some(shell) = env::var("PANDA_SHELL")
+        .ok()
+        .filter(|shell| !shell.trim().is_empty())
+    {
+        return shell;
+    }
+    if let Some(shell) = config_shell
+        .map(str::trim)
+        .filter(|shell| !shell.is_empty())
+    {
+        return shell.to_owned();
+    }
+
     #[cfg(windows)]
     {
         env::var("COMSPEC").unwrap_or_else(|_| "powershell.exe".to_owned())
@@ -37,7 +51,7 @@ fn default_shell() -> String {
 }
 
 impl PtySession {
-    pub fn new() -> io::Result<Self> {
+    pub fn new(config_shell: Option<&str>, requested_cwd: Option<&Path>) -> io::Result<Self> {
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -51,8 +65,12 @@ impl PtySession {
         let reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
         let writer = pair.master.take_writer().map_err(io::Error::other)?;
 
-        let mut command = CommandBuilder::new(default_shell());
-        if let Ok(directory) = env::current_dir() {
+        let mut command = CommandBuilder::new(default_shell(config_shell));
+        if let Some(directory) = requested_cwd
+            .filter(|path| path.is_dir())
+            .map(Path::to_path_buf)
+            .or_else(default_start_directory)
+        {
             command.cwd(directory);
         }
         #[cfg(unix)]
@@ -83,4 +101,15 @@ impl PtySession {
             })
             .map_err(io::Error::other)
     }
+}
+
+fn default_start_directory() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let home = env::var_os("USERPROFILE");
+    #[cfg(not(windows))]
+    let home = env::var_os("HOME");
+
+    home.map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .or_else(|| env::current_dir().ok())
 }

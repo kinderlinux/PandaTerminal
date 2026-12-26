@@ -39,6 +39,7 @@ pub struct Grid {
     pub scroll_top: usize,
     pub scroll_bottom: usize,
     pub scroll_offset: usize,
+    scrollback_limit: usize,
     pub style: Style,
     pub(crate) saved: (usize, usize, Style),
     pub(crate) wrap_pending: bool,
@@ -48,6 +49,10 @@ pub struct Grid {
 
 impl Grid {
     pub fn new(cols: usize, rows: usize) -> Self {
+        Self::with_scrollback(cols, rows, 3000)
+    }
+
+    pub fn with_scrollback(cols: usize, rows: usize, scrollback_limit: usize) -> Self {
         let cols = cols.max(1);
         let rows = rows.max(1);
         Self {
@@ -63,6 +68,7 @@ impl Grid {
             scroll_top: 0,
             scroll_bottom: rows - 1,
             scroll_offset: 0,
+            scrollback_limit,
             style: Style::default(),
             saved: (0, 0, Style::default()),
             wrap_pending: false,
@@ -145,9 +151,19 @@ impl Grid {
                 }
             }
         }
-        while self.lines.len() > self.rows + 3000 {
+        while self.lines.len() > self.rows + self.scrollback_limit {
             self.lines.pop_front();
         }
+    }
+
+    pub fn set_scrollback_limit(&mut self, limit: usize) {
+        self.scrollback_limit = limit;
+        while self.lines.len() > self.rows + self.scrollback_limit {
+            self.lines.pop_front();
+        }
+        self.scroll_offset = self
+            .scroll_offset
+            .min(self.lines.len().saturating_sub(self.rows));
     }
 
     pub fn erase_line(&mut self, mode: usize) {

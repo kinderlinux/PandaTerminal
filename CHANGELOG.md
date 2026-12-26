@@ -1,5 +1,15 @@
 # PandaTerminal Changelog
 
+## [0.3.0] - 2026-12-26
+
+### Added
+
+- Removed the custom title strip and added Alt-drag window movement while keeping frameless resizing.
+- Added home-directory startup and `--cwd` / `--dir` startup directory options.
+- Added a TOML config file with safe defaults, validation fallback, and runtime settings overlay.
+- Added configurable shell, fullscreen, maximize, font size, padding, and scrollback settings.
+- Improved monospace font discovery and HiDPI font metrics.
+
 ## [0.2.1] - 2026-12-26
 
 ### Fixed

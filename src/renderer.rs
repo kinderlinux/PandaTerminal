@@ -7,9 +7,8 @@ use winit::window::Window;
 
 use crate::font::Font;
 use crate::grid::{Cell, Color, Grid};
+use crate::settings::SettingsView;
 
-pub(crate) const BAR_HEIGHT: f32 = 32.0;
-const PADDING: f32 = 12.0;
 const ATLAS_SIZE: u32 = 1024;
 
 #[repr(C)]
@@ -42,6 +41,11 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     vertices: Vec<Vertex>,
     font: Font,
+    logical_font_size: f32,
+    font_family: Option<String>,
+    scale_factor: f64,
+    logical_padding: f32,
+    pub padding: f32,
     glyphs: HashMap<char, Glyph>,
     pen_x: u32,
     pen_y: u32,
@@ -52,9 +56,12 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub async fn new(window: Arc<Window>) -> Result<Self, String> {
+    pub async fn new(
+        window: Arc<Window>,
+        settings: &crate::config::Config,
+    ) -> Result<Self, String> {
         let size = window.inner_size();
-        let font_size = 16.0 * window.scale_factor() as f32;
+        let scale_factor = window.scale_factor();
         let backends = wgpu::Backends::VULKAN | wgpu::Backends::METAL | wgpu::Backends::GL;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
@@ -117,7 +124,11 @@ impl Renderer {
         };
         surface.configure(&device, &config);
 
-        let font = Font::load(font_size)?;
+        let font = Font::load(
+            settings.font_size,
+            scale_factor,
+            settings.font_family.as_deref(),
+        )?;
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("PandaTerminal glyph atlas"),
             size: wgpu::Extent3d {
@@ -236,6 +247,11 @@ impl Renderer {
             bind_group,
             vertices: Vec::new(),
             font,
+            logical_font_size: settings.font_size,
+            font_family: settings.font_family.clone(),
+            scale_factor,
+            logical_padding: settings.padding,
+            padding: settings.padding * scale_factor as f32,
             glyphs: HashMap::new(),
             pen_x: 1,
             pen_y: 0,
@@ -266,38 +282,63 @@ impl Renderer {
     }
 
     pub fn set_scale(&mut self, scale: f64) {
-        self.font.size = 16.0 * scale as f32;
-        let metrics = self.font.raster.metrics('M', self.font.size);
-        self.cell_width = metrics.advance_width.ceil().max(1.0) as u32;
-        self.cell_height = (metrics.height as f32).ceil().max(self.font.size).max(1.0) as u32;
+        if self
+            .set_font_options(self.logical_font_size, self.font_family.clone(), scale)
+            .is_ok()
+        {
+            self.scale_factor = scale;
+            self.padding = self.logical_padding * scale as f32;
+        }
+    }
+
+    pub fn set_padding(&mut self, padding: f32) {
+        self.logical_padding = padding.clamp(0.0, 64.0);
+        self.padding = self.logical_padding * self.scale_factor as f32;
+    }
+
+    pub fn set_font_options(
+        &mut self,
+        logical_size: f32,
+        family: Option<String>,
+        scale_factor: f64,
+    ) -> Result<(), String> {
+        let font = Font::load(logical_size, scale_factor, family.as_deref())?;
+        self.cell_width = font.cell_width;
+        self.cell_height = font.cell_height;
+        self.font = font;
+        self.logical_font_size = logical_size;
+        self.font_family = family;
+        self.scale_factor = scale_factor;
+        self.padding = self.logical_padding * scale_factor as f32;
         self.glyphs.clear();
         self.pen_x = 1;
         self.pen_y = 0;
         self.row_height = 0;
+        Ok(())
     }
 
     pub fn grid_size(&self) -> (usize, usize) {
-        let width = self.size.width as f32 - PADDING * 2.0 - 2.0;
-        let height = self.size.height as f32 - BAR_HEIGHT - PADDING * 2.0 - 2.0;
+        let width = self.size.width as f32 - self.padding * 2.0 - 2.0;
+        let height = self.size.height as f32 - self.padding * 2.0 - 2.0;
         (
             (width / self.cell_width as f32).floor().max(1.0) as usize,
             (height / self.cell_height as f32).floor().max(1.0) as usize,
         )
     }
 
-    pub fn render(&mut self, grid: &Grid) -> Result<(), wgpu::SurfaceError> {
+    pub fn render(
+        &mut self,
+        grid: &Grid,
+        settings: Option<&SettingsView>,
+        notice: Option<&str>,
+    ) -> Result<(), wgpu::SurfaceError> {
         self.vertices.clear();
         let width = self.size.width as f32;
         let height = self.size.height as f32;
         self.rect(0.0, 0.0, width, height, [0.08, 0.10, 0.13, 1.0]);
         self.rect(1.0, 1.0, width - 2.0, height - 2.0, [0.09, 0.11, 0.15, 1.0]);
-        self.rect(1.0, 1.0, width - 2.0, BAR_HEIGHT, [0.12, 0.15, 0.20, 1.0]);
-        self.rect(1.0, BAR_HEIGHT, width - 2.0, 1.0, [0.24, 0.29, 0.37, 1.0]);
-        self.text(14.0, 8.0, "PandaTerminal", [0.83, 0.87, 0.93, 1.0]);
-        let title = grid.title.as_deref().unwrap_or("bash");
-        self.text(124.0, 8.0, title, [0.63, 0.70, 0.80, 1.0]);
-        let origin_x = PADDING + 1.0;
-        let origin_y = BAR_HEIGHT + PADDING;
+        let origin_x = self.padding + 1.0;
+        let origin_y = self.padding + 1.0;
         for (row_index, row) in grid.visible_lines().enumerate() {
             for (col, cell) in row.iter().enumerate() {
                 self.draw_cell(origin_x, origin_y, row_index, col, cell);
@@ -311,6 +352,12 @@ impl Renderer {
                 2.0,
                 [0.44, 0.78, 0.98, 1.0],
             );
+        }
+        if let Some(settings) = settings {
+            self.draw_settings(settings.lines());
+        }
+        if let Some(notice) = notice {
+            self.draw_notice(notice);
         }
         let output = self.surface.get_current_texture()?;
         let view = output.texture.create_view(&Default::default());
@@ -388,7 +435,7 @@ impl Renderer {
             return;
         }
         let gx = px + (self.cell_width as f32 - glyph.width as f32) / 2.0 + glyph.xmin as f32;
-        let gy = py + (self.cell_height as f32 - glyph.height as f32) / 2.0 - glyph.ymin as f32;
+        let gy = py + self.font.baseline - (glyph.height as f32 + glyph.ymin as f32);
         self.quad(
             [gx, gy, glyph.width as f32, glyph.height as f32],
             [
@@ -489,8 +536,7 @@ impl Renderer {
                 self.quad(
                     [
                         px + glyph.xmin as f32,
-                        y + (self.cell_height as f32 - glyph.height as f32) / 2.0
-                            - glyph.ymin as f32,
+                        y + self.font.baseline - (glyph.height as f32 + glyph.ymin as f32),
                         glyph.width as f32,
                         glyph.height as f32,
                     ],
@@ -506,6 +552,40 @@ impl Renderer {
             }
             px += self.cell_width as f32;
         }
+    }
+
+    fn draw_settings(&mut self, lines: Vec<String>) {
+        let margin = 24.0;
+        let panel_width = (self.size.width as f32 - margin * 2.0).clamp(1.0, 720.0);
+        let line_height = self.cell_height as f32 + 8.0;
+        let panel_height = (lines.len() as f32 * line_height + 32.0)
+            .min(self.size.height as f32 - margin * 2.0)
+            .max(1.0);
+        let x = (self.size.width as f32 - panel_width) / 2.0;
+        let y = (self.size.height as f32 - panel_height) / 2.0;
+        self.rect(x, y, panel_width, panel_height, [0.10, 0.12, 0.16, 0.98]);
+        self.rect(x, y, panel_width, 1.0, [0.34, 0.43, 0.55, 1.0]);
+        let text_x = x + 18.0;
+        for (index, line) in lines.iter().enumerate() {
+            let color = if index == 0 {
+                [0.73, 0.84, 0.96, 1.0]
+            } else if line.starts_with('>') {
+                [0.63, 0.84, 1.0, 1.0]
+            } else {
+                [0.82, 0.86, 0.92, 1.0]
+            };
+            self.text(text_x, y + 16.0 + index as f32 * line_height, line, color);
+        }
+    }
+
+    fn draw_notice(&mut self, notice: &str) {
+        let width = (notice.chars().count() as f32 * self.cell_width as f32 + 20.0)
+            .min(self.size.width as f32 - self.padding * 2.0);
+        let height = self.cell_height as f32 + 12.0;
+        let x = self.padding;
+        let y = self.size.height as f32 - height - self.padding;
+        self.rect(x, y, width, height, [0.13, 0.17, 0.22, 0.98]);
+        self.text(x + 10.0, y + 6.0, notice, [0.74, 0.86, 0.95, 1.0]);
     }
 
     fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, color: [f32; 4]) {
@@ -613,7 +693,7 @@ struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>,
     return out;
 }
 @fragment fn fs_main(in: Out) -> @location(0) vec4<f32> {
-    let coverage = textureSample(atlas, atlas_sampler, in.uv).r;
+    let coverage = pow(textureSample(atlas, atlas_sampler, in.uv).r, 0.85);
     let alpha = select(1.0, coverage, in.textured > 0.5);
     return vec4<f32>(in.color.rgb, in.color.a * alpha);
 }
