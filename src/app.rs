@@ -183,6 +183,7 @@ impl App {
         if settings_shortcut {
             if self.settings.is_some() {
                 self.settings = None;
+                self.apply_config();
             } else {
                 self.settings = Some(SettingsView::new(self.config.clone()));
             }
@@ -194,7 +195,14 @@ impl App {
             let action = self.settings.as_mut().unwrap().handle_key(event);
             match action {
                 SettingsAction::None => {}
-                SettingsAction::Close => self.settings = None,
+                SettingsAction::Changed => {
+                    let draft = self.settings.as_ref().unwrap().draft.clone();
+                    self.apply_config_values(&draft);
+                }
+                SettingsAction::Close => {
+                    self.settings = None;
+                    self.apply_config();
+                }
                 SettingsAction::Save => self.save_settings(),
             }
             self.request_redraw();
@@ -202,13 +210,13 @@ impl App {
         }
         self.notice = None;
         if ctrl && shift {
-            match &event.logical_key {
-                Key::Character(text) if text.eq_ignore_ascii_case("q") => {
+            match event.physical_key {
+                PhysicalKey::Code(KeyCode::KeyQ) => {
                     self.stop_child();
                     event_loop.exit();
                     return;
                 }
-                Key::Character(text) if text.eq_ignore_ascii_case("m") => {
+                PhysicalKey::Code(KeyCode::KeyM) => {
                     self.toggle_maximize();
                     return;
                 }
@@ -239,7 +247,7 @@ impl App {
                 return;
             }
         }
-        if let Some(bytes) = encode_key(event, self.grid.application_cursor) {
+        if let Some(bytes) = encode_key(event, self.grid.application_cursor, shift) {
             self.write_input(bytes);
             self.request_redraw();
         }
@@ -271,24 +279,29 @@ impl App {
     }
 
     fn apply_config(&mut self) {
-        self.grid.set_scrollback_limit(self.config.scrollback_lines);
+        let config = self.config.clone();
+        self.apply_config_values(&config);
+    }
+
+    fn apply_config_values(&mut self, config: &Config) {
+        self.grid.set_scrollback_limit(config.scrollback_lines);
         let scale_factor = self
             .window
             .as_ref()
             .map_or(1.0, |window| window.scale_factor());
         if let Some(renderer) = &mut self.renderer {
             if let Err(error) = renderer.set_font_options(
-                self.config.font_size,
-                self.config.font_family.clone(),
+                config.font_size,
+                config.font_family.clone(),
                 scale_factor,
             ) {
                 eprintln!("warning: cannot apply configured font: {error}");
             }
-            renderer.set_padding(self.config.padding);
+            renderer.set_padding(config.padding);
         }
         if let Some(window) = &self.window {
-            window.set_maximized(self.config.start_maximized);
-            self.fullscreen = self.config.start_fullscreen;
+            window.set_maximized(config.start_maximized);
+            self.fullscreen = config.start_fullscreen;
             window.set_fullscreen(
                 self.fullscreen
                     .then_some(winit::window::Fullscreen::Borderless(None)),

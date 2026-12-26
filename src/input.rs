@@ -1,14 +1,20 @@
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, NamedKey};
 
-pub fn encode_key(event: &KeyEvent, application_cursor: bool) -> Option<Vec<u8>> {
+pub fn encode_key(event: &KeyEvent, application_cursor: bool, shift: bool) -> Option<Vec<u8>> {
     let named = match &event.logical_key {
         Key::Named(named) => *named,
-        _ => return encode_character(event),
+        _ => return encode_text(event.text.as_deref()?),
     };
+    encode_named_key(named, application_cursor, shift)
+}
+
+pub fn encode_named_key(named: NamedKey, application_cursor: bool, shift: bool) -> Option<Vec<u8>> {
     let bytes: &[u8] = match named {
+        NamedKey::Space => b" ",
         NamedKey::Enter => b"\r",
         NamedKey::Backspace => b"\x7f",
+        NamedKey::Tab if shift => b"\x1b[Z",
         NamedKey::Tab => b"\t",
         NamedKey::Escape => b"\x1b",
         NamedKey::ArrowUp => {
@@ -62,15 +68,17 @@ pub fn encode_key(event: &KeyEvent, application_cursor: bool) -> Option<Vec<u8>>
     Some(bytes.to_vec())
 }
 
-fn encode_character(event: &KeyEvent) -> Option<Vec<u8>> {
-    let text = event.text.as_ref()?;
+pub fn encode_text(text: &str) -> Option<Vec<u8>> {
     if text.is_empty() {
         return None;
     }
-    Some(text.as_bytes().to_vec())
+    Some(text.as_bytes().to_owned())
 }
 
 pub fn control_character(key: &Key) -> Option<u8> {
+    if matches!(key, Key::Named(NamedKey::Space)) {
+        return Some(0);
+    }
     let Key::Character(text) = key else {
         return None;
     };
@@ -79,5 +87,70 @@ pub fn control_character(key: &Key) -> Option<u8> {
         Some(ch as u8 - b'A' + 1)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_space_enter_backspace_and_tabs() {
+        assert_eq!(
+            encode_named_key(NamedKey::Space, false, false),
+            Some(b" ".to_vec())
+        );
+        assert_eq!(
+            encode_named_key(NamedKey::Enter, false, false),
+            Some(b"\r".to_vec())
+        );
+        assert_eq!(
+            encode_named_key(NamedKey::Backspace, false, false),
+            Some(b"\x7f".to_vec())
+        );
+        assert_eq!(
+            encode_named_key(NamedKey::Tab, false, false),
+            Some(b"\t".to_vec())
+        );
+        assert_eq!(
+            encode_named_key(NamedKey::Tab, false, true),
+            Some(b"\x1b[Z".to_vec())
+        );
+    }
+
+    #[test]
+    fn encodes_direction_keys_for_both_cursor_modes() {
+        assert_eq!(
+            encode_named_key(NamedKey::ArrowUp, false, false),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            encode_named_key(NamedKey::ArrowDown, false, false),
+            Some(b"\x1b[B".to_vec())
+        );
+        assert_eq!(
+            encode_named_key(NamedKey::ArrowRight, false, false),
+            Some(b"\x1b[C".to_vec())
+        );
+        assert_eq!(
+            encode_named_key(NamedKey::ArrowLeft, false, false),
+            Some(b"\x1b[D".to_vec())
+        );
+        assert_eq!(
+            encode_named_key(NamedKey::ArrowUp, true, false),
+            Some(b"\x1bOA".to_vec())
+        );
+    }
+
+    #[test]
+    fn encodes_ctrl_c_and_ctrl_space() {
+        assert_eq!(control_character(&Key::Character("c".into())), Some(0x03));
+        assert_eq!(control_character(&Key::Named(NamedKey::Space)), Some(0x00));
+    }
+
+    #[test]
+    fn forwards_turkish_text_as_utf8() {
+        let text = "çğıİöşü";
+        assert_eq!(encode_text(text), Some(text.as_bytes().to_vec()));
     }
 }

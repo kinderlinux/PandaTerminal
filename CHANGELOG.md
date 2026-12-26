@@ -1,5 +1,14 @@
 # PandaTerminal Changelog
 
+## [0.3.1] - 2026-12-26
+
+### Fixed
+
+- Added explicit Space, Shift+Tab, Ctrl+Space, and modifier-aware terminal key encoding with input regression tests.
+- Made settings and window shortcuts use physical key codes, including the comma key on Turkish layouts.
+- Switched unset font preferences to the platform monospace default and added live font family selection.
+- Aligned glyphs and the underline cursor to font metrics, and resized the PTY after live layout changes.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use fontdue::{Font as RasterFont, FontSettings, Metrics};
 
+#[cfg(target_os = "linux")]
 const LINUX_FAMILIES: &[&str] = &[
     "JetBrainsMono Nerd Font",
     "JetBrains Mono",
@@ -12,6 +13,10 @@ const LINUX_FAMILIES: &[&str] = &[
     "Noto Sans Mono",
     "Liberation Mono",
 ];
+#[cfg(target_os = "macos")]
+const MAC_FAMILIES: &[&str] = &["Menlo", "SF Mono"];
+#[cfg(windows)]
+const WINDOWS_FAMILIES: &[&str] = &["Cascadia Mono", "Consolas"];
 
 pub struct Font {
     pub raster: RasterFont,
@@ -36,11 +41,12 @@ impl Font {
         let raster = RasterFont::from_bytes(bytes, FontSettings::default())
             .map_err(|error| format!("failed to load font {}: {error}", path.display()))?;
         let sample = raster.metrics('M', size);
+        let zero = raster.metrics('0', size);
+        let space = raster.metrics(' ', size);
         let line = raster.horizontal_line_metrics(size);
         let cell_height = line
             .map(|metrics| {
-                metrics
-                    .new_line_size
+                (metrics.ascent - metrics.descent + metrics.line_gap)
                     .ceil()
                     .max(sample.height as f32)
                     .max(1.0) as u32
@@ -48,7 +54,8 @@ impl Font {
             .unwrap_or_else(|| (sample.height as f32).ceil().max(size).max(1.0) as u32);
         let baseline = line
             .map(|metrics| {
-                (cell_height as f32 - metrics.new_line_size).max(0.0) / 2.0 + metrics.ascent
+                let line_height = metrics.ascent - metrics.descent + metrics.line_gap;
+                (cell_height as f32 - line_height).max(0.0) / 2.0 + metrics.ascent
             })
             .unwrap_or_else(|| {
                 (cell_height as f32 + sample.height as f32) / 2.0 - sample.ymin as f32
@@ -56,7 +63,12 @@ impl Font {
         Ok(Self {
             raster,
             size,
-            cell_width: sample.advance_width.ceil().max(1.0) as u32,
+            cell_width: sample
+                .advance_width
+                .max(zero.advance_width)
+                .max(space.advance_width)
+                .ceil()
+                .max(1.0) as u32,
             cell_height,
             baseline,
         })
@@ -68,40 +80,67 @@ impl Font {
 }
 
 fn find_font(preferred: Option<&str>) -> Option<PathBuf> {
-    let mut names = Vec::new();
     if let Some(preferred) = preferred.map(str::trim).filter(|name| !name.is_empty()) {
-        names.push(preferred.to_owned());
+        if let Some(path) = find_font_family(preferred) {
+            return Some(path);
+        }
     }
-
     #[cfg(target_os = "linux")]
-    let found = {
-        names.extend(LINUX_FAMILIES.iter().map(|family| (*family).to_owned()));
-        names.push("monospace".to_owned());
-        names
-            .iter()
-            .find_map(|name| fc_match(name))
-            .or_else(|| linux_font_paths().into_iter().find(|path| path.is_file()))
-    };
+    return fc_match_monospace()
+        .or_else(|| linux_font_paths().into_iter().find(|path| path.is_file()));
 
     #[cfg(target_os = "macos")]
-    let found = {
-        names.extend(["Menlo", "SF Mono"].into_iter().map(str::to_owned));
-        names
-            .iter()
-            .find_map(|name| mac_font_path(name).filter(|path| path.is_file()))
-    };
+    return ["Menlo", "SF Mono"]
+        .iter()
+        .find_map(|name| mac_font_path(name).filter(|path| path.is_file()));
 
     #[cfg(windows)]
-    let found = {
-        names.extend(["Cascadia Mono", "Consolas"].into_iter().map(str::to_owned));
-        names
-            .iter()
-            .find_map(|name| windows_font_path(name).filter(|path| path.is_file()))
-    };
+    return ["Cascadia Mono", "Consolas"]
+        .iter()
+        .find_map(|name| windows_font_path(name).filter(|path| path.is_file()));
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    let found = None;
-    found
+    None
+}
+
+fn find_font_family(family: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    return fc_match(family);
+    #[cfg(target_os = "macos")]
+    return mac_font_path(family).filter(|path| path.is_file());
+    #[cfg(windows)]
+    return windows_font_path(family).filter(|path| path.is_file());
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    None
+}
+
+pub fn available_font_families() -> Vec<Option<String>> {
+    let mut families = vec![None];
+    #[cfg(target_os = "linux")]
+    let candidates = LINUX_FAMILIES;
+    #[cfg(target_os = "macos")]
+    let candidates = MAC_FAMILIES;
+    #[cfg(windows)]
+    let candidates = WINDOWS_FAMILIES;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let candidates: &[&str] = &[];
+    for family in candidates {
+        if font_family_exists(family) {
+            families.push(Some((*family).to_owned()));
+        }
+    }
+    families
+}
+
+fn font_family_exists(family: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    return fc_match(family).is_some();
+    #[cfg(target_os = "macos")]
+    return mac_font_path(family).is_some_and(|path| path.is_file());
+    #[cfg(windows)]
+    return windows_font_path(family).is_some_and(|path| path.is_file());
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    false
 }
 
 #[cfg(target_os = "linux")]
@@ -122,6 +161,19 @@ fn fc_match(family: &str) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+#[cfg(target_os = "linux")]
+fn fc_match_monospace() -> Option<PathBuf> {
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}\n", "monospace"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    path.is_file().then_some(path)
 }
 
 fn family_matches(requested: &str, actual: &str) -> bool {

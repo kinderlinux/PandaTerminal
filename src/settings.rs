@@ -2,12 +2,14 @@ use winit::event::KeyEvent;
 use winit::keyboard::{Key, NamedKey};
 
 use crate::config::Config;
+use crate::font::available_font_families;
 
-const SAVE_ROW: usize = 6;
+const SAVE_ROW: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsAction {
     None,
+    Changed,
     Close,
     Save,
 }
@@ -42,15 +44,21 @@ impl SettingsView {
                 return SettingsAction::None;
             }
             Key::Named(NamedKey::ArrowLeft) => {
-                self.adjust(-1);
-                return SettingsAction::None;
+                return if self.adjust(-1) {
+                    SettingsAction::Changed
+                } else {
+                    SettingsAction::None
+                };
             }
             Key::Named(NamedKey::ArrowRight | NamedKey::Enter) => {
                 if self.selected == SAVE_ROW {
                     return SettingsAction::Save;
                 }
-                self.adjust(1);
-                return SettingsAction::None;
+                return if self.adjust(1) {
+                    SettingsAction::Changed
+                } else {
+                    SettingsAction::None
+                };
             }
             Key::Character(text) if text.eq_ignore_ascii_case("s") => {
                 return SettingsAction::Save;
@@ -64,6 +72,13 @@ impl SettingsView {
         let rows = [
             format!("Start fullscreen: {}", on_off(self.draft.start_fullscreen)),
             format!("Start maximized:  {}", on_off(self.draft.start_maximized)),
+            format!(
+                "Font family:      {}",
+                self.draft
+                    .font_family
+                    .as_deref()
+                    .unwrap_or("System Default")
+            ),
             format!("Font size:        {:.1}", self.draft.font_size),
             format!("Padding:          {:.1}", self.draft.padding),
             format!("Scrollback lines: {}", self.draft.scrollback_lines),
@@ -85,28 +100,49 @@ impl SettingsView {
         lines
     }
 
-    fn adjust(&mut self, direction: i8) {
+    fn adjust(&mut self, direction: i8) -> bool {
+        let before = self.draft.clone();
         match self.selected {
             0 => self.draft.start_fullscreen = !self.draft.start_fullscreen,
             1 => self.draft.start_maximized = !self.draft.start_maximized,
-            2 => {
+            2 => self.cycle_font_family(direction),
+            3 => {
                 self.draft.font_size =
                     (self.draft.font_size + f32::from(direction) * 0.5).clamp(8.0, 48.0)
             }
-            3 => {
+            4 => {
                 self.draft.padding =
                     (self.draft.padding + f32::from(direction) * 2.0).clamp(0.0, 64.0)
             }
-            4 => {
+            5 => {
                 self.draft.scrollback_lines = if direction > 0 {
                     self.draft.scrollback_lines.saturating_add(500).min(100_000)
                 } else {
                     self.draft.scrollback_lines.saturating_sub(500)
                 };
             }
-            5 => self.cycle_shell(direction),
+            6 => self.cycle_shell(direction),
             _ => {}
         }
+        self.draft != before
+    }
+
+    fn cycle_font_family(&mut self, direction: i8) {
+        let families = available_font_families();
+        if families.is_empty() {
+            return;
+        }
+        let current = families
+            .iter()
+            .position(|family| family == &self.draft.font_family);
+        let next = match (current, direction > 0) {
+            (None, true) => Some(0),
+            (None, false) => Some(families.len() - 1),
+            (Some(index), true) => Some((index + 1) % families.len()),
+            (Some(0), false) => Some(families.len() - 1),
+            (Some(index), false) => Some(index - 1),
+        };
+        self.draft.font_family = next.and_then(|index| families[index].clone());
     }
 
     fn cycle_shell(&mut self, direction: i8) {

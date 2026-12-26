@@ -288,6 +288,8 @@ impl Renderer {
         {
             self.scale_factor = scale;
             self.padding = self.logical_padding * scale as f32;
+        } else {
+            eprintln!("warning: failed to reload font for the new DPI scale");
         }
     }
 
@@ -311,10 +313,53 @@ impl Renderer {
         self.scale_factor = scale_factor;
         self.padding = self.logical_padding * scale_factor as f32;
         self.glyphs.clear();
+        self.reset_glyph_atlas();
         self.pen_x = 1;
         self.pen_y = 0;
         self.row_height = 0;
         Ok(())
+    }
+
+    fn reset_glyph_atlas(&mut self) {
+        let blank = vec![0_u8; (ATLAS_SIZE * ATLAS_SIZE) as usize];
+        self.queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &self.atlas,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &blank,
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(ATLAS_SIZE),
+                rows_per_image: Some(ATLAS_SIZE),
+            },
+            wgpu::Extent3d {
+                width: ATLAS_SIZE,
+                height: ATLAS_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.write_texture(
+            wgpu::ImageCopyTexture {
+                texture: &self.atlas,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255],
+            wgpu::ImageDataLayout {
+                offset: 0,
+                bytes_per_row: Some(1),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     pub fn grid_size(&self) -> (usize, usize) {
@@ -345,11 +390,13 @@ impl Renderer {
             }
         }
         if grid.cursor_visible && grid.scroll_offset == 0 {
+            let cursor_height = 2.0;
             self.rect(
                 origin_x + grid.cursor_x as f32 * self.cell_width as f32,
-                origin_y + grid.cursor_y as f32 * self.cell_height as f32,
+                origin_y + grid.cursor_y as f32 * self.cell_height as f32 + self.cell_height as f32
+                    - cursor_height,
                 self.cell_width as f32,
-                2.0,
+                cursor_height,
                 [0.44, 0.78, 0.98, 1.0],
             );
         }
