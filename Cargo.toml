@@ -1,7 +1,12 @@
 [package]
 name = "PandaTerminal"
-version = "0.1.0"
+version = "0.2.1"
 edition = "2021"
 
 [dependencies]
+fontdue = "0.9"
+pollster = "0.4"
 portable-pty = "0.9"
+vte = "0.15"
+wgpu = { version = "0.19", features = ["vulkan-portability", "webgl"] }
+winit = "0.30.13"
